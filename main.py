@@ -1,0 +1,212 @@
+import socket  # noqa: F401
+import threading
+import time
+from collections import defaultdict, deque
+
+def handle_resp_str_with_decode(resp_str):
+    resp_str = resp_str.decode("utf-8")
+    lines_iter = iter(resp_str.splitlines())
+    while True:
+        line = next(lines_iter)
+        if line[0] == '*':
+            # array
+            arr = []
+            count = ''
+            line = line[1:]
+            while line and line[0].isdigit():
+                count += line[0]
+                line = line[1:]
+            count = int(count)
+            for _ in range(count):
+                line = next(lines_iter)
+                if line[0] == '$':
+                    count = ''
+                    line = line[1:]
+                    while line and line[0].isdigit():
+                        count += line[0]
+                        line = line[1:]
+                    count = int(count)
+                    arr.append(next(lines_iter))
+            return arr
+
+def create_resp_str_from_arr(resp_str):
+    st = '*'
+    st += str(len(resp_str))
+    st += '\r\n'
+    for i in range(len(resp_str)):
+        elem = resp_str[i]
+        st += f'${len(str(elem))}\r\n'
+        st += f'{elem}\r\n'
+    return st
+
+def handle_client(connection, server_queue_hm, client_lists_hm):
+    client_hashmap = {}
+    while True:
+        data = connection.recv(1024)
+        if not data:
+            break
+        arr_from_resp = handle_resp_str_with_decode(data)
+        if arr_from_resp[0] == 'ECHO':
+            string_to_return = f"${len(arr_from_resp[1])}\r\n{arr_from_resp[1]}\r\n"
+            connection.sendall(string_to_return.encode("utf-8"))
+        elif arr_from_resp[0] == 'PING':
+            pong_str = '+PONG\r\n'
+            connection.sendall(pong_str.encode("utf-8"))
+        elif arr_from_resp[0] == 'SET':
+            curr_time = time.time_ns() // 1_000_000
+            key = arr_from_resp[1]
+            value = arr_from_resp[2]
+            if len(arr_from_resp) == 5:
+                if arr_from_resp[3] == 'PX':
+                    mult = 1
+                if arr_from_resp[3] == 'EX':
+                    mult = 1000
+                client_hashmap[key] = {
+                    "expiry" : curr_time + mult * int(arr_from_resp[4]),
+                    "value" : value
+                }
+            else:
+                client_hashmap[key] = {
+                    "value" : value
+                }
+            string_to_return = '+OK\r\n'
+            connection.sendall(string_to_return.encode("utf-8"))
+        elif arr_from_resp[0] == 'GET':
+            curr_time = time.time_ns() // 1_000_000
+            key = arr_from_resp[1]
+            if key in client_hashmap:
+                value = client_hashmap[key]['value']
+                if 'expiry' in client_hashmap[key]:
+                    print(curr_time, client_hashmap[key]['expiry'])
+                    if curr_time < client_hashmap[key]['expiry']:
+                        string_to_return = f"${len(value)}\r\n{value}\r\n"
+                    else:
+                        string_to_return = '$-1\r\n'
+                else:
+                    string_to_return = f"${len(value)}\r\n{value}\r\n"
+            else:
+                string_to_return = '$-1\r\n'
+            print(string_to_return)
+            connection.sendall(string_to_return.encode("utf-8"))
+        elif arr_from_resp[0] == 'RPUSH':
+            list_key = arr_from_resp[1]
+            values = arr_from_resp[2:]
+            client_lists_hm[list_key].extend(values)
+            string_to_return = f':{len(client_lists_hm[list_key])}\r\n'
+            connection.sendall(string_to_return.encode("utf-8"))
+        elif arr_from_resp[0] == 'LPUSH':
+            list_key = arr_from_resp[1]
+            values = arr_from_resp[2:][::-1]
+            client_lists_hm[list_key] = values + client_lists_hm[list_key]
+            string_to_return = f':{len(client_lists_hm[list_key])}\r\n'
+            connection.sendall(string_to_return.encode("utf-8"))
+        elif arr_from_resp[0] == 'LPOP':
+            list_key = arr_from_resp[1]
+            if len(arr_from_resp) > 2:
+                num_remove = int(arr_from_resp[2])
+            else:
+                num_remove = 1
+            if len(client_lists_hm[list_key]) > 0:
+                popped_elems = client_lists_hm[list_key][:num_remove]
+                client_lists_hm[list_key] = client_lists_hm[list_key][num_remove:]
+                if num_remove > 1:
+                    string_to_return = create_resp_str_from_arr(popped_elems)
+                else:
+                    string_to_return = f"${len(popped_elems[0])}\r\n{popped_elems[0]}\r\n"
+            else:
+                string_to_return = '$-1\r\n'
+            connection.sendall(string_to_return.encode("utf-8"))
+        elif arr_from_resp[0] == 'LLEN':
+            list_key = arr_from_resp[1]
+            string_to_return = f':{len(client_lists_hm[list_key])}\r\n'
+            connection.sendall(string_to_return.encode("utf-8"))
+        elif arr_from_resp[0] == 'LRANGE':
+            list_key = arr_from_resp[1]
+            start = int(arr_from_resp[2])
+            end = int(arr_from_resp[3])
+            if start < 0:
+                start = max(0, len(client_lists_hm[list_key]) - abs(start))
+            if end < 0:
+                end = max(0, len(client_lists_hm[list_key]) - abs(end))
+            if len(client_lists_hm[list_key]) == 0 or start >= len(client_lists_hm[list_key]) or start > end:
+                arr = []
+            else:
+                arr = client_lists_hm[list_key][start:end + 1]
+            string_to_return = create_resp_str_from_arr(arr)
+            connection.sendall(string_to_return.encode("utf-8"))
+        elif arr_from_resp[0] == 'BLPOP':
+            curr_time = time.time_ns() // 1_000_000
+            list_key = arr_from_resp[1]
+            timeout = float(arr_from_resp[2])
+            num_remove = 1
+            if len(client_lists_hm[list_key]) > 0:
+                popped_elems = client_lists_hm[list_key][:num_remove]
+                client_lists_hm[list_key] = client_lists_hm[list_key][num_remove:]
+                if num_remove > 1:
+                    string_to_return = create_resp_str_from_arr(popped_elems)
+                else:
+                    arr = [list_key, popped_elems[0]]
+                    string_to_return = create_resp_str_from_arr(popped_elems)
+                    connection.sendall(string_to_return.encode("utf-8"))
+            else:
+                server_queue_hm[list_key].append([connection, timeout, timeout * 1000 + curr_time, False])
+
+def handle_server_queue_blpop(server_queue_hm, client_lists_hm):
+    while True:
+        curr_time = time.time_ns() // 1_000_000
+        if len(server_queue_hm) == 0:
+            # print('here')
+            continue
+        keys, values = server_queue_hm.keys(), server_queue_hm.values()
+        for list_key, deq in zip(keys, values):
+            if len(client_lists_hm[list_key]) > 0:
+                item = deq.popleft()
+                connection = item[0]
+                timeout = item[1]
+                expiry = item[2]
+                lazy_deleted = item[3]
+                if lazy_deleted:
+                    continue
+                if timeout != 0 and expiry <= curr_time:
+                    string_to_return = '*-1\r\n'
+                    connection.sendall(string_to_return.encode("utf-8"))
+                    continue
+                print(timeout, expiry <= curr_time)
+
+                popped_elem = client_lists_hm[list_key][0]
+                client_lists_hm[list_key] = client_lists_hm[list_key][1:]
+                arr = [list_key, popped_elem]
+                string_to_return = create_resp_str_from_arr(arr) 
+                connection.sendall(string_to_return.encode("utf-8"))
+            else:
+                for item in deq:
+                    connection = item[0]
+                    timeout = item[1]
+                    expiry = item[2]
+                    lazy_deleted = item[3]
+                    if timeout != 0 and expiry <= curr_time and not lazy_deleted:
+                        print('ll', list_key)
+                        string_to_return = '*-1\r\n'
+                        connection.sendall(string_to_return.encode("utf-8"))
+                        item[3] = True
+            
+
+def main():
+    # You can use print statements as follows for debugging, they'll be visible when running tests.
+    print("Logs from your program will appear here!")
+
+    # Uncomment the code below to pass the first stage
+    server_socket = socket.create_server(("localhost", 6379), reuse_port=True)
+
+    # server_queue : list_key, deque
+    server_queue_hm = defaultdict(deque)
+    client_lists_hm = defaultdict(list)
+    server_queue_thread = threading.Thread(target=handle_server_queue_blpop, args=(server_queue_hm, client_lists_hm))
+    server_queue_thread.start()
+    while True:
+        connection, addr = server_socket.accept() # wait for client
+        client_thread = threading.Thread(target=handle_client, args=(connection, server_queue_hm, client_lists_hm))
+        client_thread.start()
+
+if __name__ == "__main__":
+    main()
