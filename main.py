@@ -2,6 +2,8 @@ import socket  # noqa: F401
 import threading
 import time
 from collections import defaultdict, deque
+from app import streams, MonitoredDict
+import copy
 
 def handle_resp_str_with_decode(resp_str):
     resp_str = resp_str.decode("utf-8")
@@ -39,8 +41,7 @@ def create_resp_str_from_arr(resp_str):
         st += f'{elem}\r\n'
     return st
 
-def handle_client(connection, server_queue_hm, client_lists_hm):
-    client_hashmap = {}
+def handle_client(connection, addr, addr_connection_hm, server_queue_hm, client_lists_hm, radix_tree_hm, radix_tree_values_hm, client_hashmap):
     while True:
         data = connection.recv(1024)
         if not data:
@@ -77,7 +78,6 @@ def handle_client(connection, server_queue_hm, client_lists_hm):
             if key in client_hashmap:
                 value = client_hashmap[key]['value']
                 if 'expiry' in client_hashmap[key]:
-                    print(curr_time, client_hashmap[key]['expiry'])
                     if curr_time < client_hashmap[key]['expiry']:
                         string_to_return = f"${len(value)}\r\n{value}\r\n"
                     else:
@@ -86,20 +86,33 @@ def handle_client(connection, server_queue_hm, client_lists_hm):
                     string_to_return = f"${len(value)}\r\n{value}\r\n"
             else:
                 string_to_return = '$-1\r\n'
-            print(string_to_return)
             connection.sendall(string_to_return.encode("utf-8"))
+        elif arr_from_resp[0] == 'TYPE':
+            key = arr_from_resp[1]
+            if key in client_hashmap:
+                value = client_hashmap[key]['value']
+                string_to_return = f"+string\r\n"
+            elif key in radix_tree_hm:
+                string_to_return = f"+stream\r\n"
+            else:
+                string_to_return = f"+none\r\n"
+            connection.sendall(string_to_return.encode("utf-8"))    
+
         elif arr_from_resp[0] == 'RPUSH':
             list_key = arr_from_resp[1]
             values = arr_from_resp[2:]
             client_lists_hm[list_key].extend(values)
             string_to_return = f':{len(client_lists_hm[list_key])}\r\n'
             connection.sendall(string_to_return.encode("utf-8"))
+            handle_server_queue_blpop(server_queue_hm, client_lists_hm, addr_connection_hm, True)
         elif arr_from_resp[0] == 'LPUSH':
             list_key = arr_from_resp[1]
             values = arr_from_resp[2:][::-1]
             client_lists_hm[list_key] = values + client_lists_hm[list_key]
             string_to_return = f':{len(client_lists_hm[list_key])}\r\n'
             connection.sendall(string_to_return.encode("utf-8"))
+            handle_server_queue_blpop(server_queue_hm, client_lists_hm, addr_connection_hm, True)
+
         elif arr_from_resp[0] == 'LPOP':
             list_key = arr_from_resp[1]
             if len(arr_from_resp) > 2:
@@ -149,30 +162,67 @@ def handle_client(connection, server_queue_hm, client_lists_hm):
                     string_to_return = create_resp_str_from_arr(popped_elems)
                     connection.sendall(string_to_return.encode("utf-8"))
             else:
-                server_queue_hm[list_key].append([connection, timeout, timeout * 1000 + curr_time, False])
+                server_queue_hm[list_key].append([addr, timeout, timeout * 1000 + curr_time, False])
 
-def handle_server_queue_blpop(server_queue_hm, client_lists_hm):
+        ## Streams
+        elif arr_from_resp[0] == 'XADD':
+            stream_name = arr_from_resp[1]
+            stream_key = arr_from_resp[2]
+            print(stream_key)
+            dict_elements = arr_from_resp[3:]
+            keys = [dict_elements[i] for i in range(len(dict_elements)) if i % 2 == 0]
+            values = [dict_elements[i] for i in range(len(dict_elements)) if i % 2 == 1]
+            dict_to_add = {key : value for key, value in zip(keys, values)}
+            key_components = stream_key.split('-')
+            ms = key_components[0]
+            seq_number = key_components[1]
+            if stream_name not in radix_tree_hm and stream_key < '0-1':
+                string_to_return = "-ERR The ID specified in XADD must be greater than 0-0\r\n"
+            elif stream_name in radix_tree_hm:
+                curr_radix_tree_mx_key = radix_tree_hm[stream_name].latest_key
+                curr_radix_tree_mx_key_components = curr_radix_tree_mx_key.split('-')
+                print(curr_radix_tree_mx_key)
+                ms_curr = curr_radix_tree_mx_key_components[0]
+                seq_number_curr = curr_radix_tree_mx_key_components[1]
+                if stream_key < '0-1':
+                    string_to_return = "-ERR The ID specified in XADD must be greater than 0-0\r\n"
+                elif ms_curr > ms:
+                    string_to_return = f"-ERR The ID specified in XADD is equal or smaller than the target stream top item\r\n"
+                elif ms_curr == ms and seq_number <= seq_number_curr:
+                    string_to_return = "-ERR The ID specified in XADD is equal or smaller than the target stream top item\r\n"
+                else:
+                    string_to_return = f"${len(stream_key)}\r\n{stream_key}\r\n"
+                    streams.add_elem_to_stream(radix_tree_hm, radix_tree_values_hm, stream_key, stream_name, dict_to_add, connection)
+
+            else:
+                print(stream_key)
+                string_to_return = f"${len(stream_key)}\r\n{stream_key}\r\n"
+                streams.add_elem_to_stream(radix_tree_hm, radix_tree_values_hm, stream_key, stream_name, dict_to_add, connection)
+            connection.sendall(string_to_return.encode("utf-8"))
+
+def handle_server_queue_blpop(server_queue_hm, client_lists_hm, addr_connection_hm, run_once):
     while True:
         curr_time = time.time_ns() // 1_000_000
         if len(server_queue_hm) == 0:
-            # print('here')
+            if run_once:
+                break
             continue
-        keys, values = server_queue_hm.keys(), server_queue_hm.values()
+        server_queue_hm_deepcopy = copy.deepcopy(server_queue_hm)
+        keys, values = server_queue_hm_deepcopy.keys(), server_queue_hm_deepcopy.values()
         for list_key, deq in zip(keys, values):
             if len(client_lists_hm[list_key]) > 0:
-                item = deq.popleft()
-                connection = item[0]
+                item = deq[0]
+                connection = addr_connection_hm[item[0]]
                 timeout = item[1]
                 expiry = item[2]
                 lazy_deleted = item[3]
                 if lazy_deleted:
                     continue
+                item[3] = True
                 if timeout != 0 and expiry <= curr_time:
                     string_to_return = '*-1\r\n'
                     connection.sendall(string_to_return.encode("utf-8"))
                     continue
-                print(timeout, expiry <= curr_time)
-
                 popped_elem = client_lists_hm[list_key][0]
                 client_lists_hm[list_key] = client_lists_hm[list_key][1:]
                 arr = [list_key, popped_elem]
@@ -180,15 +230,17 @@ def handle_server_queue_blpop(server_queue_hm, client_lists_hm):
                 connection.sendall(string_to_return.encode("utf-8"))
             else:
                 for item in deq:
-                    connection = item[0]
+                    connection = addr_connection_hm[item[0]]
                     timeout = item[1]
                     expiry = item[2]
                     lazy_deleted = item[3]
                     if timeout != 0 and expiry <= curr_time and not lazy_deleted:
-                        print('ll', list_key)
                         string_to_return = '*-1\r\n'
                         connection.sendall(string_to_return.encode("utf-8"))
                         item[3] = True
+        server_queue_hm = server_queue_hm_deepcopy
+        if run_once:
+            break
             
 
 def main():
@@ -197,15 +249,23 @@ def main():
 
     # Uncomment the code below to pass the first stage
     server_socket = socket.create_server(("localhost", 6379), reuse_port=True)
+    addr_connection_hm = {}
+
+    client_hm = {}
 
     # server_queue : list_key, deque
     server_queue_hm = defaultdict(deque)
     client_lists_hm = defaultdict(list)
-    server_queue_thread = threading.Thread(target=handle_server_queue_blpop, args=(server_queue_hm, client_lists_hm))
+    server_queue_thread = threading.Thread(target=handle_server_queue_blpop, args=(server_queue_hm, client_lists_hm, addr_connection_hm, False), daemon=True)
     server_queue_thread.start()
+
+    # Streams
+    radix_tree_hm = defaultdict(streams.RadixTree)
+    radix_tree_values_hm = defaultdict(dict)
     while True:
         connection, addr = server_socket.accept() # wait for client
-        client_thread = threading.Thread(target=handle_client, args=(connection, server_queue_hm, client_lists_hm))
+        addr_connection_hm[addr] = connection
+        client_thread = threading.Thread(target=handle_client, args=(connection, addr, addr_connection_hm, server_queue_hm, client_lists_hm, radix_tree_hm, radix_tree_values_hm, client_hm), daemon=True)
         client_thread.start()
 
 if __name__ == "__main__":
