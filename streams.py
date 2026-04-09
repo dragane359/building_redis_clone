@@ -72,7 +72,6 @@ class RadixTree:
         return curr.is_leaf
     
     def startswith(self, word):
-        print(word)
         curr = self.root
         i = 0
         while i < len(word):
@@ -81,9 +80,8 @@ class RadixTree:
                 return False
             
             child = curr.children[char]
-            print(word, child.prefix, i)
 
-            if len(word) < len(child.prefix) and word != child.prefix[:len(word)]:
+            if len(word) - i < len(child.prefix) and word != child.prefix[i:len(word)]:
                 return False
             
             elif len(word) >= len(child.prefix) and not word.startswith(child.prefix, i):
@@ -94,10 +92,18 @@ class RadixTree:
             
         return True
     
-    def get_mx_word(self, mx, node):
-        for char, child_node in node.children:
-            mx = max(mx, child_node.prefix + self.get_mx_word(child_node))
-        return mx
+    def get_all_words(self, node):
+        print(node.prefix)
+        suffixes = []
+        for child in node.children:
+            suffixes.extend(self.get_all_words(node.children[child]))
+        curr_prefix = node.prefix 
+        if '-' in node.prefix:
+            curr_prefix = node.prefix.split('-')[1] 
+        pref_and_suffix_combos = [curr_prefix + suffix for suffix in suffixes]
+        if not suffixes:
+            return [curr_prefix]
+        return pref_and_suffix_combos
 
     def get_max_after_prefix(self, word):
         curr = self.root
@@ -105,18 +111,59 @@ class RadixTree:
         while i < len(word):
             char = word[i]
             child = curr.children[char]
-            if len(word) < len(child.prefix):
-                i += len(word)
+            if len(word) - i < len(child.prefix) and word != child.prefix[i:len(word)]:
+                curr = child
+                break
             else:
                 i += len(child.prefix)
             curr = child
-        print(child.prefix)
-        mx = ''
-        if '-' in child.prefix:
-            mx = child.prefix.split('-')[1] 
-        return self.get_mx_word(mx, curr)
 
+        suffixes = self.get_all_words(curr)
+        mx = 0
+        for i in suffixes:
+            mx = max(mx, int(i))
+        return mx
+    
+    def find_all_keys_search_key_onwards(self, word):
+        curr = self.root
+        i = 0
+        while i < len(word):
+            char = word[i]
+            child = curr.children[char]
+            if len(word) - i < len(child.prefix) and word != child.prefix[i:len(word)]:
+                curr = child
+                break
+            else:
+                i += len(child.prefix)
+            curr = child
+        print(curr.children)
 
+        suffixes = self.get_all_words(curr)
+        return suffixes
+    
+    def get_dicts_in_range(self, radix_tree_values_hm, start, end):
+        keys_start = self.find_all_keys_search_key_onwards(start.split('-')[0] + '-')
+        keys_end = self.find_all_keys_search_key_onwards(end.split('-')[0] + '-')
+        min_start = int(start.split('-')[1])
+        max_end = int(end.split('-')[1])
+
+        keys_start = [key for key in keys_start if int(key) >= min_start]
+        if max_end != '':
+            keys_end = [key for key in keys_end if int(key) <= max_end]
+        all_keys = set(keys_start) & set(keys_end)
+        all_keys = sorted(list(all_keys))
+        res_arr = []
+        for key in list(all_keys):
+            new_elem_arr = []
+            new_elem_arr.append(start.split('-')[0] + '-' + key)
+            dict_to_add = radix_tree_values_hm[start.split('-')[0] + '-' + key]
+            dict_flattened = []
+            for k, v in dict_to_add.items():
+                dict_flattened.append(k)
+                dict_flattened.append(v)
+            new_elem_arr += [dict_flattened,]
+            res_arr += [new_elem_arr,]
+        return res_arr
 
 def add_elem_to_stream(radix_tree_hm, radix_tree_values_hm, stream_key, stream_name, dict_to_add, connection):
     if stream_name not in radix_tree_hm:

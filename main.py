@@ -37,8 +37,12 @@ def create_resp_str_from_arr(resp_str):
     st += '\r\n'
     for i in range(len(resp_str)):
         elem = resp_str[i]
-        st += f'${len(str(elem))}\r\n'
-        st += f'{elem}\r\n'
+        if type(elem) == list:
+            print(elem)
+            st += create_resp_str_from_arr(elem)
+        else:
+            st += f'${len(str(elem))}\r\n'
+            st += f'{elem}\r\n'
     return st
 
 def handle_client(connection, addr, addr_connection_hm, server_queue_hm, client_lists_hm, radix_tree_hm, radix_tree_values_hm, client_hashmap):
@@ -173,55 +177,77 @@ def handle_client(connection, addr, addr_connection_hm, server_queue_hm, client_
             keys = [dict_elements[i] for i in range(len(dict_elements)) if i % 2 == 0]
             values = [dict_elements[i] for i in range(len(dict_elements)) if i % 2 == 1]
             dict_to_add = {key : value for key, value in zip(keys, values)}
-            key_components = stream_key.split('-')
-            ms = key_components[0]
-            seq_number = key_components[1]
-            if seq_number == '*':
-                if stream_name not in radix_tree_hm:
-                    if ms == '0':
-                        stream_key = f"{ms}-1"
-                    else:
-                        stream_key = f"{ms}-0"
-                    string_to_return = f"${len(stream_key)}\r\n{stream_key}\r\n"
-                    streams.add_elem_to_stream(radix_tree_hm, radix_tree_values_hm, stream_key, stream_name, dict_to_add, connection)
-                elif not radix_tree_hm[stream_name].startswith(f'{ms}-'):
-                    if ms == '0':
-                        stream_key = f"{ms}-1"
-                    else:
-                        stream_key = f"{ms}-0"
+            if stream_key == '*':
+                ms = time.time_ns() // 1_000_000
+                if stream_name not in radix_tree_hm or (stream_name in radix_tree_hm and not radix_tree_hm[stream_name].startswith(f'{ms}-')):
+                    stream_key = f"{ms}-0"
                     string_to_return = f"${len(stream_key)}\r\n{stream_key}\r\n"
                     streams.add_elem_to_stream(radix_tree_hm, radix_tree_values_hm, stream_key, stream_name, dict_to_add, connection)
                 else:
-                    print(radix_tree_hm[stream_name].latest_key)
-                    print('here')
                     mx_seq_number = radix_tree_hm[stream_name].get_max_after_prefix(f'{ms}-')
                     next_seq_number = int(mx_seq_number) + 1
                     stream_key = f"{ms}-{next_seq_number}"
                     string_to_return = f"${len(stream_key)}\r\n{stream_key}\r\n"
                     streams.add_elem_to_stream(radix_tree_hm, radix_tree_values_hm, stream_key, stream_name, dict_to_add, connection)
             else:
-                if stream_name not in radix_tree_hm and stream_key < '0-1':
-                    string_to_return = "-ERR The ID specified in XADD must be greater than 0-0\r\n"
-                elif stream_name in radix_tree_hm:
-                    curr_radix_tree_mx_key = radix_tree_hm[stream_name].latest_key
-                    curr_radix_tree_mx_key_components = curr_radix_tree_mx_key.split('-')
-                    ms_curr = curr_radix_tree_mx_key_components[0]
-                    seq_number_curr = curr_radix_tree_mx_key_components[1]
-                    if stream_key < '0-1':
+                key_components = stream_key.split('-')
+                ms = key_components[0]
+                seq_number = key_components[1]
+                if seq_number == '*':
+                    if stream_name not in radix_tree_hm:
+                        if ms == '0':
+                            stream_key = f"{ms}-1"
+                        else:
+                            stream_key = f"{ms}-0"
+                        string_to_return = f"${len(stream_key)}\r\n{stream_key}\r\n"
+                        streams.add_elem_to_stream(radix_tree_hm, radix_tree_values_hm, stream_key, stream_name, dict_to_add, connection)
+                    elif not radix_tree_hm[stream_name].startswith(f'{ms}-'):
+                        if ms == '0':
+                            stream_key = f"{ms}-1"
+                        else:
+                            stream_key = f"{ms}-0"
+                        string_to_return = f"${len(stream_key)}\r\n{stream_key}\r\n"
+                        streams.add_elem_to_stream(radix_tree_hm, radix_tree_values_hm, stream_key, stream_name, dict_to_add, connection)
+                    else:
+                        mx_seq_number = radix_tree_hm[stream_name].get_max_after_prefix(f'{ms}-')
+                        next_seq_number = int(mx_seq_number) + 1
+                        stream_key = f"{ms}-{next_seq_number}"
+                        string_to_return = f"${len(stream_key)}\r\n{stream_key}\r\n"
+                        streams.add_elem_to_stream(radix_tree_hm, radix_tree_values_hm, stream_key, stream_name, dict_to_add, connection)
+                else:
+                    if stream_name not in radix_tree_hm and stream_key < '0-1':
                         string_to_return = "-ERR The ID specified in XADD must be greater than 0-0\r\n"
-                    elif ms_curr > ms:
-                        string_to_return = f"-ERR The ID specified in XADD is equal or smaller than the target stream top item\r\n"
-                    elif ms_curr == ms and seq_number <= seq_number_curr:
-                        string_to_return = "-ERR The ID specified in XADD is equal or smaller than the target stream top item\r\n"
+                    elif stream_name in radix_tree_hm:
+                        curr_radix_tree_mx_key = radix_tree_hm[stream_name].latest_key
+                        curr_radix_tree_mx_key_components = curr_radix_tree_mx_key.split('-')
+                        ms_curr = curr_radix_tree_mx_key_components[0]
+                        seq_number_curr = curr_radix_tree_mx_key_components[1]
+                        if stream_key < '0-1':
+                            string_to_return = "-ERR The ID specified in XADD must be greater than 0-0\r\n"
+                        elif ms_curr > ms:
+                            string_to_return = f"-ERR The ID specified in XADD is equal or smaller than the target stream top item\r\n"
+                        elif ms_curr == ms and seq_number <= seq_number_curr:
+                            string_to_return = "-ERR The ID specified in XADD is equal or smaller than the target stream top item\r\n"
+                        else:
+                            string_to_return = f"${len(stream_key)}\r\n{stream_key}\r\n"
+                            streams.add_elem_to_stream(radix_tree_hm, radix_tree_values_hm, stream_key, stream_name, dict_to_add, connection)
+
                     else:
                         string_to_return = f"${len(stream_key)}\r\n{stream_key}\r\n"
                         streams.add_elem_to_stream(radix_tree_hm, radix_tree_values_hm, stream_key, stream_name, dict_to_add, connection)
-
-                else:
-                    string_to_return = f"${len(stream_key)}\r\n{stream_key}\r\n"
-                    streams.add_elem_to_stream(radix_tree_hm, radix_tree_values_hm, stream_key, stream_name, dict_to_add, connection)
             connection.sendall(string_to_return.encode("utf-8"))
-         
+
+        elif arr_from_resp[0] == 'XRANGE':
+            stream_name = arr_from_resp[1]
+            from_stream_key = arr_from_resp[2]
+            to_stream_key = arr_from_resp[3]
+            if '*' in from_stream_key:
+                from_stream_key = f"{from_stream_key}-0"
+            if '*' in to_stream_key:
+                to_stream_key = f"{to_stream_key}-"
+            res_arr = radix_tree_hm[stream_name].get_dicts_in_range(radix_tree_values_hm, from_stream_key, to_stream_key)
+            string_to_return = create_resp_str_from_arr(res_arr)
+            connection.sendall(string_to_return.encode("utf-8"))
 
 def handle_server_queue_blpop(server_queue_hm, client_lists_hm, addr_connection_hm, run_once):
     while True:
