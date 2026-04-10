@@ -8,10 +8,15 @@ class RadixTree:
     def __init__(self):
         self.root = RadixNode()
         self.latest_key = None
+        self.min_ms = float('inf')
+        self.max_ms = float('-inf')
 
     def insert(self, word):
         curr = self.root
         self.latest_key = word
+        self.min_ms = min(self.min_ms, int(word.split('-')[0]))
+        self.max_ms = max(self.max_ms, int(word.split('-')[0]))
+
 
         i = 0
         
@@ -141,22 +146,22 @@ class RadixTree:
         suffixes = self.get_all_words(curr)
         return suffixes
     
-    def get_dicts_in_range(self, radix_tree_values_hm, start, end):
-        keys_start = self.find_all_keys_search_key_onwards(start.split('-')[0] + '-')
-        keys_end = self.find_all_keys_search_key_onwards(end.split('-')[0] + '-')
-        min_start = int(start.split('-')[1])
-        max_end = int(end.split('-')[1])
-
-        keys_start = [key for key in keys_start if int(key) >= min_start]
-        if max_end != '':
-            keys_end = [key for key in keys_end if int(key) <= max_end]
-        all_keys = set(keys_start) & set(keys_end)
-        all_keys = sorted(list(all_keys))
+    def get_dicts_in_range(self, radix_tree_values_hm, ms, start, end):
+        # if whole range, dont needa filter keys, but check if key exists before doing
+        # else, do the key filtering
+        if not self.startswith(ms):
+            return []
+        all_seq_nums = self.find_all_keys_search_key_onwards(ms + '-')
+        if start:
+            all_seq_nums = [seq for seq in all_seq_nums if int(seq) >= int(start)]
+        if end:
+            all_seq_nums = [seq for seq in all_seq_nums if int(seq) <= int(end)]
+        all_seq_nums = sorted(list(all_seq_nums))
         res_arr = []
-        for key in list(all_keys):
+        for seq_num in all_seq_nums:
             new_elem_arr = []
-            new_elem_arr.append(start.split('-')[0] + '-' + key)
-            dict_to_add = radix_tree_values_hm[start.split('-')[0] + '-' + key]
+            new_elem_arr.append(ms + '-' + seq_num)
+            dict_to_add = radix_tree_values_hm[ms + '-' + seq_num]
             dict_flattened = []
             for k, v in dict_to_add.items():
                 dict_flattened.append(k)

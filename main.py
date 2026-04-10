@@ -38,7 +38,6 @@ def create_resp_str_from_arr(resp_str):
     for i in range(len(resp_str)):
         elem = resp_str[i]
         if type(elem) == list:
-            print(elem)
             st += create_resp_str_from_arr(elem)
         else:
             st += f'${len(str(elem))}\r\n'
@@ -172,7 +171,6 @@ def handle_client(connection, addr, addr_connection_hm, server_queue_hm, client_
         elif arr_from_resp[0] == 'XADD':
             stream_name = arr_from_resp[1]
             stream_key = arr_from_resp[2]
-            # print(stream_key)
             dict_elements = arr_from_resp[3:]
             keys = [dict_elements[i] for i in range(len(dict_elements)) if i % 2 == 0]
             values = [dict_elements[i] for i in range(len(dict_elements)) if i % 2 == 1]
@@ -245,7 +243,24 @@ def handle_client(connection, addr, addr_connection_hm, server_queue_hm, client_
                 from_stream_key = f"{from_stream_key}-0"
             if '*' in to_stream_key:
                 to_stream_key = f"{to_stream_key}-"
-            res_arr = radix_tree_hm[stream_name].get_dicts_in_range(radix_tree_values_hm, from_stream_key, to_stream_key)
+            if to_stream_key == '+':
+                res_arr = radix_tree_hm[stream_name].get_dicts_in_range(radix_tree_values_hm, from_stream_key.split('-')[0], from_stream_key.split('-')[1], '')         
+                max_ms = radix_tree_hm[stream_name].max_ms
+                for id in range(int(from_stream_key.split('-')[0]) + 1, max_ms):
+                    res_arr += radix_tree_hm[stream_name].get_dicts_in_range(radix_tree_values_hm, str(id), '', '')
+            elif from_stream_key == '-':
+                res_arr = []
+                min_ms = radix_tree_hm[stream_name].min_ms
+                for id in range(min_ms, int(to_stream_key.split('-')[0])):
+                    res_arr += radix_tree_hm[stream_name].get_dicts_in_range(radix_tree_values_hm, str(id), '', '')
+                res_arr += radix_tree_hm[stream_name].get_dicts_in_range(radix_tree_values_hm, to_stream_key.split('-')[0], '', to_stream_key.split('-')[1])         
+            elif to_stream_key.split('-')[0] == from_stream_key.split('-')[0]:
+                res_arr = radix_tree_hm[stream_name].get_dicts_in_range(radix_tree_values_hm, to_stream_key.split('-')[0], from_stream_key.split('-')[1], to_stream_key.split('-')[1])
+            else:
+                res_arr = radix_tree_hm[stream_name].get_dicts_in_range(radix_tree_values_hm, from_stream_key.split('-')[0], from_stream_key.split('-')[1], '')
+                for id in range(int(from_stream_key.split('-')[0]) + 1, int(to_stream_key.split('-')[0])):
+                    res_arr += radix_tree_hm[stream_name].get_dicts_in_range(radix_tree_values_hm, str(id), '', '')
+                res_arr += radix_tree_hm[stream_name].get_dicts_in_range(radix_tree_values_hm, to_stream_key.split('-')[0], '', to_stream_key.split('-')[1])
             string_to_return = create_resp_str_from_arr(res_arr)
             connection.sendall(string_to_return.encode("utf-8"))
 
