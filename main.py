@@ -246,7 +246,7 @@ def handle_client(connection, addr, addr_connection_hm, server_queue_hm, client_
             if to_stream_key == '+':
                 res_arr = radix_tree_hm[stream_name].get_dicts_in_range(radix_tree_values_hm, from_stream_key.split('-')[0], from_stream_key.split('-')[1], '')         
                 max_ms = radix_tree_hm[stream_name].max_ms
-                for id in range(int(from_stream_key.split('-')[0]) + 1, max_ms):
+                for id in range(int(from_stream_key.split('-')[0]) + 1, max_ms + 1):
                     res_arr += radix_tree_hm[stream_name].get_dicts_in_range(radix_tree_values_hm, str(id), '', '')
             elif from_stream_key == '-':
                 res_arr = []
@@ -261,6 +261,26 @@ def handle_client(connection, addr, addr_connection_hm, server_queue_hm, client_
                 for id in range(int(from_stream_key.split('-')[0]) + 1, int(to_stream_key.split('-')[0])):
                     res_arr += radix_tree_hm[stream_name].get_dicts_in_range(radix_tree_values_hm, str(id), '', '')
                 res_arr += radix_tree_hm[stream_name].get_dicts_in_range(radix_tree_values_hm, to_stream_key.split('-')[0], '', to_stream_key.split('-')[1])
+            string_to_return = create_resp_str_from_arr(res_arr)
+            connection.sendall(string_to_return.encode("utf-8"))
+        
+        elif arr_from_resp[0] == 'XREAD' and arr_from_resp[1] == 'streams':
+            queries = arr_from_resp[2:]
+            query_keys = queries[:len(queries) // 2]
+            query_ids = queries[len(queries) // 2:]
+            key_id_hm = dict(zip(query_keys, query_ids))
+            res_arr = []
+            for stream_name, from_stream_key in key_id_hm.items():
+                # need to get streams with higher ms and streams with same ms but higher id
+                max_ms = radix_tree_hm[stream_name].max_ms
+                start_seq = str(int(from_stream_key.split('-')[1]) + 1)
+                temp_arr = radix_tree_hm[stream_name].get_dicts_in_range(radix_tree_values_hm, from_stream_key.split('-')[0], start_seq, '')
+                for id in range(int(from_stream_key.split('-')[0]) + 1, max_ms + 1):
+                    temp_arr += radix_tree_hm[stream_name].get_dicts_in_range(radix_tree_values_hm, str(id), '', '')
+                res_arr += [
+                    [stream_name, temp_arr]
+                ]
+            print(res_arr)
             string_to_return = create_resp_str_from_arr(res_arr)
             connection.sendall(string_to_return.encode("utf-8"))
 
