@@ -44,7 +44,7 @@ def create_resp_str_from_arr(resp_str):
             st += f'{elem}\r\n'
     return st
 
-def handle_client(connection, addr, addr_connection_hm, server_queue_hm, client_lists_hm, radix_tree_hm, radix_tree_values_hm, client_hashmap):
+def handle_client(connection, addr, addr_connection_hm, server_queue_hm, client_lists_hm, radix_tree_hm, radix_tree_values_hm, client_hashmap, clients_waiting_xread):
     while True:
         data = connection.recv(1024)
         if not data:
@@ -233,6 +233,8 @@ def handle_client(connection, addr, addr_connection_hm, server_queue_hm, client_
                     else:
                         string_to_return = f"${len(stream_key)}\r\n{stream_key}\r\n"
                         streams.add_elem_to_stream(radix_tree_hm, radix_tree_values_hm, stream_key, stream_name, dict_to_add, connection)
+            handle_server_queue_xread(radix_tree_hm, radix_tree_values_hm, clients_waiting_xread, True)
+                
             connection.sendall(string_to_return.encode("utf-8"))
 
         elif arr_from_resp[0] == 'XRANGE':
@@ -280,9 +282,65 @@ def handle_client(connection, addr, addr_connection_hm, server_queue_hm, client_
                 res_arr += [
                     [stream_name, temp_arr]
                 ]
-            print(res_arr)
             string_to_return = create_resp_str_from_arr(res_arr)
             connection.sendall(string_to_return.encode("utf-8"))
+        
+        elif arr_from_resp[0] == 'XREAD' and arr_from_resp[1] == 'block':
+            curr_time = time.time_ns() // 1_000_000
+            timeout = float(arr_from_resp[2])
+            queries = arr_from_resp[4:]
+            query_keys = queries[:len(queries) // 2]
+            query_ids = queries[len(queries) // 2:]
+            key_id_hm = dict(zip(query_keys, query_ids))
+            for key, query_id in key_id_hm.items():
+                if query_id == '$':
+                    query_id = f'{radix_tree_hm[key].max_ms}-{radix_tree_hm[key].max_seq}'
+                    key_id_hm[key] = query_id
+            clients_waiting_xread.append([connection, key_id_hm, timeout, timeout + curr_time, False])
+
+def get_res_arr_xread(radix_tree_hm, radix_tree_values_hm, key_id_hm):
+    res_arr = []
+    for stream_name, from_stream_key in key_id_hm.items():
+        # need to get streams with higher ms and streams with same ms but higher id
+        max_ms = radix_tree_hm[stream_name].max_ms
+        start_seq = str(int(from_stream_key.split('-')[1]) + 1)
+        temp_arr = radix_tree_hm[stream_name].get_dicts_in_range(radix_tree_values_hm, from_stream_key.split('-')[0], start_seq, '')
+        for id in range(int(from_stream_key.split('-')[0]) + 1, max_ms + 1):
+            temp_arr += radix_tree_hm[stream_name].get_dicts_in_range(radix_tree_values_hm, str(id), '', '')
+        res_arr += [
+            [stream_name, temp_arr]
+        ]
+        if temp_arr == []:
+            return []
+    return res_arr
+
+def handle_server_queue_xread(radix_tree_hm, radix_tree_values_hm, clients_waiting_xread, run_once):
+    # clients_waiting_xread - [[connection, key_id_hm, timeout, expiry_time, deleted],...]
+    while True:
+        # print(clients_waiting_xread)
+        curr_time = time.time_ns() // 1_000_000
+        for connection_info_idx in range(len(clients_waiting_xread)):
+            connection_info = clients_waiting_xread[connection_info_idx]
+            connection = connection_info[0]
+            key_id_hm = connection_info[1]
+            timeout = connection_info[2]
+            expiry_time = connection_info[3]
+            deleted = connection_info[4]
+            if deleted:
+                continue
+            # print('kkl', key_id_hm)
+            res_arr = get_res_arr_xread(radix_tree_hm, radix_tree_values_hm, key_id_hm)
+            if len(res_arr) == 0 and expiry_time <= curr_time and timeout != 0:
+                clients_waiting_xread[connection_info_idx][4] = True
+                string_to_return = '*-1\r\n'
+                connection.sendall(string_to_return.encode("utf-8"))
+                continue
+            if len(res_arr) > 0:
+                clients_waiting_xread[connection_info_idx][4] = True
+                string_to_return = create_resp_str_from_arr(res_arr)
+                connection.sendall(string_to_return.encode("utf-8"))
+        if run_once:
+            break
 
 def handle_server_queue_blpop(server_queue_hm, client_lists_hm, addr_connection_hm, run_once):
     while True:
@@ -346,10 +404,14 @@ def main():
     # Streams
     radix_tree_hm = defaultdict(streams.RadixTree)
     radix_tree_values_hm = defaultdict(dict)
+    clients_waiting_xread = []
+    stream_xread_thread = threading.Thread(target=handle_server_queue_xread, args=(radix_tree_hm, radix_tree_values_hm, clients_waiting_xread, False), daemon=True)
+    stream_xread_thread.start()
+
     while True:
         connection, addr = server_socket.accept() # wait for client
         addr_connection_hm[addr] = connection
-        client_thread = threading.Thread(target=handle_client, args=(connection, addr, addr_connection_hm, server_queue_hm, client_lists_hm, radix_tree_hm, radix_tree_values_hm, client_hm), daemon=True)
+        client_thread = threading.Thread(target=handle_client, args=(connection, addr, addr_connection_hm, server_queue_hm, client_lists_hm, radix_tree_hm, radix_tree_values_hm, client_hm, clients_waiting_xread), daemon=True)
         client_thread.start()
 
 if __name__ == "__main__":

@@ -10,16 +10,18 @@ class RadixTree:
         self.latest_key = None
         self.min_ms = float('inf')
         self.max_ms = float('-inf')
+        self.min_seq = float('inf')
+        self.max_seq = float('-inf')
 
     def insert(self, word):
         curr = self.root
         self.latest_key = word
         self.min_ms = min(self.min_ms, int(word.split('-')[0]))
         self.max_ms = max(self.max_ms, int(word.split('-')[0]))
-
+        self.min_seq = min(self.min_ms, int(word.split('-')[1]))
+        self.max_seq = max(self.max_ms, int(word.split('-')[1]))
 
         i = 0
-        
         while i < len(word):
             char = word[i]
             if char not in curr.children:
@@ -98,7 +100,6 @@ class RadixTree:
         return True
     
     def get_all_words(self, node):
-        print(node.prefix)
         suffixes = []
         for child in node.children:
             suffixes.extend(self.get_all_words(node.children[child]))
@@ -141,7 +142,6 @@ class RadixTree:
             else:
                 i += len(child.prefix)
             curr = child
-        print(curr.children)
 
         suffixes = self.get_all_words(curr)
         return suffixes
